@@ -26,6 +26,7 @@
 <div class="layout">
   <div class="map-wrap">
     <div id="map" aria-label="地図"></div>
+    <p class="map-status" id="map-status" aria-hidden="true" hidden></p>
   </div>
 
   <main class="panel">
@@ -41,6 +42,20 @@
         <ul class="results" id="from-results" hidden></ul>
       </div>
 
+      <div class="vias">
+        <p class="via-title" id="via-title" hidden>経由地 <span class="sub">番号の順に通ります</span></p>
+        <ul class="via-list" id="via-list" hidden></ul>
+        <button type="button" class="btn quiet" id="via-add" aria-expanded="false" aria-controls="via-form">＋ 経由地を追加</button>
+        <div id="via-form" hidden>
+          <div class="place-row">
+            <input id="via-input" type="search" enterkeyhint="search" autocomplete="off" placeholder="通りたい場所の名前・住所" aria-label="経由地を検索">
+            <button type="button" class="btn quiet" id="via-search">検索</button>
+          </div>
+        </div>
+        <p class="place-note" id="via-note"></p>
+        <ul class="results" id="via-results" hidden></ul>
+      </div>
+
       <div class="place">
         <label for="to-input">目的地</label>
         <div class="place-row">
@@ -51,7 +66,7 @@
         <ul class="results" id="to-results" hidden></ul>
       </div>
 
-      <p class="hint">地図をタップして地点を選ぶこともできます。</p>
+      <p class="hint">地図をタップして、出発地・経由地・目的地を選ぶこともできます。</p>
 
       <div class="soc">
         <label for="soc">今の残量 <span class="sub">メーターに出ている%</span></label>
@@ -87,6 +102,13 @@
       <p class="meter-legend" id="meter-legend"></p>
       <p class="verdict-detail" id="verdict-detail"></p>
 
+      <div class="routes">
+        <h3 id="routes-title">ルート</h3>
+        <div class="route-options" id="route-options" role="group" aria-labelledby="routes-title" hidden></div>
+        <p class="route-roads" id="route-roads"></p>
+        <p class="fine">別の道を通りたいときは、地図で通りたい道の上をタップして「経由地にする」を選びます。そこを通るルートで計算し直します。</p>
+      </div>
+
       <dl class="stats" id="stats"></dl>
 
       <div class="charts" id="charts" tabindex="0" aria-label="道のりに沿った残量と標高のグラフ。左右の矢印キーで地点を動かせます。"></div>
@@ -107,7 +129,7 @@
           <a class="btn outline" id="nav-apple" target="_blank" rel="noopener">Appleマップで開く</a>
           <a class="btn outline" id="nav-google" target="_blank" rel="noopener">Googleマップで開く</a>
         </div>
-        <p class="fine">地図アプリの案内はCarPlayに表示できます。案内が別の道を通ると、残量もこの計算から変わります。</p>
+        <p class="fine">地図アプリには出発地・経由地・目的地を渡します。案内はCarPlayに表示できます。案内が別の道を通ると、残量もこの計算から変わります。</p>
       </div>
       <p class="fine" id="result-notes"></p>
     </section>

@@ -68,7 +68,26 @@ a { color: var(--accent); }
 .bar h1 { font-size: 1.125rem; font-weight: 700; letter-spacing: 0.01em; }
 .bar-car { font-size: 0.8125rem; color: var(--ink-2); }
 
-.map-wrap { height: clamp(220px, 40vh, 420px); border-block: 1px solid var(--line); }
+.map-wrap { position: relative; height: clamp(220px, 40vh, 420px); border-block: 1px solid var(--line); }
+/* 地図の上に出す、計算中やエラーの知らせ。左上の拡大ボタンに重ならない幅にする */
+.map-status {
+  position: absolute;
+  z-index: 900;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 120px);
+  padding: 6px 12px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: 0 2px 8px rgba(10, 20, 30, 0.18);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  pointer-events: none;
+}
+.map-status.error { color: var(--crit); }
 #map { height: 100%; background: var(--field); font-family: var(--font); }
 
 .panel {
@@ -133,6 +152,47 @@ input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; }
 .results .r-title { display: block; font-weight: 600; overflow-wrap: anywhere; }
 .results .r-detail { display: block; font-size: 0.8125rem; color: var(--ink-2); overflow-wrap: anywhere; }
 .hint { font-size: 0.8125rem; color: var(--ink-2); margin-top: -6px; }
+
+/* 経由地: 番号つきの一覧と、追加用の検索欄 */
+.vias { display: flex; flex-direction: column; gap: 8px; }
+.via-title { font-size: 0.875rem; font-weight: 600; }
+.via-title .sub { font-weight: 400; color: var(--ink-2); margin-left: 6px; }
+.via-list { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.via-list li { display: flex; align-items: center; gap: 10px; padding: 4px 4px 4px 12px; background: var(--surface); }
+.via-list li + li { border-top: 1px solid var(--line); }
+.via-num {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  border: 2px solid var(--ink);
+  font-size: 0.8125rem;
+  font-weight: 700;
+  line-height: 1;
+}
+.via-text { flex: 1; min-width: 0; padding: 4px 0; }
+.via-name { display: block; font-weight: 600; overflow-wrap: anywhere; }
+.via-detail { display: block; font-size: 0.8125rem; color: var(--ink-2); overflow-wrap: anywhere; }
+.via-detail:empty { display: none; }
+.via-remove {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 1.375rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.via-remove:hover, .via-remove:active { background: var(--accent-soft); color: var(--ink); }
+#via-add { align-self: flex-start; }
+#via-note { margin-top: 0; min-height: 0; }
+#via-note:empty { display: none; }
+#via-results { margin-top: 0; }
 
 .btn {
   display: inline-flex;
@@ -232,6 +292,42 @@ input[type="range"] { width: 100%; margin: 10px 0 0; accent-color: var(--accent)
 .verdict-detail { margin-top: 10px; font-size: 0.9375rem; }
 .verdict-detail:empty { display: none; }
 
+/* ルートの候補: 押すと切り替わるボタンを縦に並べる。選択中は枠と背景で示す */
+.routes { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+.routes h3 { font-size: 0.875rem; margin-bottom: 8px; }
+.route-options { display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; }
+.route-option {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 12px;
+  width: 100%;
+  min-height: 56px;
+  padding: 10px 12px;
+  text-align: left;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  cursor: pointer;
+}
+.route-option[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+.ro-name { font-weight: 700; }
+.ro-name::before {
+  content: "";
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  margin-right: 8px;
+  border: 2px solid var(--axis);
+  border-radius: 50%;
+  vertical-align: -2px;
+}
+.route-option[aria-pressed="true"] .ro-name::before { border-color: var(--accent); background: radial-gradient(circle, var(--accent) 0 4px, transparent 5px); }
+.ro-soc { font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ro-meta, .ro-roads { grid-column: 1 / -1; font-size: 0.8125rem; color: var(--ink-2); overflow-wrap: anywhere; }
+.route-roads { font-size: 0.9375rem; overflow-wrap: anywhere; }
+.route-roads:empty { display: none; }
+.route-note { display: block; }
+
 .stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
 .stats dt { font-size: 0.8125rem; color: var(--ink-2); }
 .stats dd { font-size: 1.125rem; font-weight: 600; overflow-wrap: anywhere; }
@@ -318,6 +414,7 @@ th { font-weight: 600; color: var(--ink-2); font-size: 0.8125rem; }
 .pin span { transform: rotate(45deg); }
 .pin.from { background: #17212b; }
 .pin.to { background: #257de0; }
+.pin.via { background: #ffffff; border-color: #17212b; color: #17212b; }
 .flag {
   padding: 2px 6px;
   border-radius: 6px;
@@ -328,10 +425,12 @@ th { font-weight: 600; color: var(--ink-2); font-size: 0.8125rem; }
   white-space: nowrap;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
 }
+.flag.tap { border-color: #7d8894; cursor: pointer; }
 .leaflet-container a { color: #257de0; }
 .leaflet-popup-content { margin: 10px 12px; font: 14px/1.5 var(--font); }
 .pick { display: flex; flex-direction: column; gap: 6px; min-width: 150px; }
 .pick p { margin: 0 0 2px; font-weight: 600; color: #17212b; }
+.pick button[disabled] { border-color: #b9c2cb; color: #5a6673; cursor: default; }
 .pick button {
   min-height: 40px;
   border-radius: 8px;

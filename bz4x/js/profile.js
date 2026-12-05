@@ -13,6 +13,39 @@ export function haversine(lat1, lon1, lat2, lon2) {
 }
 
 /**
+ * 経由地を足す位置を決める。「出発地 → 経由地… → 目的地」の並びのうち、
+ * 直線距離の増え方がいちばん小さいところに入れる。返り値は vias の中での位置。
+ * 足した順ではなく通る順に並べるためで、行ったり来たりするルートになるのを防ぐ。
+ */
+export function viaInsertIndex(from, vias, to, place) {
+  if (!from || !to || !vias.length) return vias.length;
+  const pts = [from, ...vias, to];
+  const d = (a, b) => haversine(a.lat, a.lon, b.lat, b.lon);
+  let best = vias.length;
+  let bestAdded = Infinity;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const added = d(pts[i], place) + d(place, pts[i + 1]) - d(pts[i], pts[i + 1]);
+    if (added < bestAdded) {
+      bestAdded = added;
+      best = i;
+    }
+  }
+  return best;
+}
+
+/** ルートの主な道路名（OSRM の summary）を、重複を除いて並べる。 */
+export function mainRoads(route) {
+  const names = [];
+  for (const leg of route.legs || []) {
+    for (const name of String(leg.summary || '').split(/,\s*/)) {
+      const n = name.trim();
+      if (n && !names.includes(n)) names.push(n);
+    }
+  }
+  return names;
+}
+
+/**
  * [lon, lat] の折れ線を、ほぼ一定の間隔で打ち直す。
  * seg[i] は「打ち直した区間 i の中点」が元の折れ線のどの区間にあるか。
  */
@@ -65,6 +98,8 @@ export function describeRoute(route) {
     const sp = (leg.annotation && leg.annotation.speed) || [];
     for (let k = 0; k < sp.length && annPos < nSeg; k++) osrmSpeed[annPos++] = sp[k];
     for (const st of leg.steps || []) {
+      // 「到着」は長さ 0 の印。数えると、経由地のあるルートで次の区間が 1 つずつずれる
+      if (st.maneuver && st.maneuver.type === 'arrive') continue;
       const km = st.distance / 1000;
       let junctions = 0;
       for (const it of st.intersections || []) {
