@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>bZ4X 残量ナビ</title>
+<meta name="description" content="目的地までの距離と標高差から、bZ4X の到着時の電池残量を計算します。">
+<meta name="theme-color" content="#f1f4f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0e1217" media="(prefers-color-scheme: dark)">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="残量ナビ">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="lib/leaflet/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="bar">
+  <h1>bZ4X 残量ナビ</h1>
+  <p class="bar-car">Z 2WD・18インチ（2026年改良）</p>
+</header>
+
+<div class="layout">
+  <div class="map-wrap">
+    <div id="map" aria-label="地図"></div>
+  </div>
+
+  <main class="panel">
+    <form id="trip" class="card" novalidate>
+      <div class="place">
+        <label for="from-input">出発地</label>
+        <div class="place-row">
+          <input id="from-input" type="search" enterkeyhint="search" autocomplete="off" placeholder="駅名・施設名・住所">
+          <button type="button" class="btn quiet" id="from-search">検索</button>
+          <button type="button" class="btn quiet" id="from-here">現在地</button>
+        </div>
+        <p class="place-note" id="from-note"></p>
+        <ul class="results" id="from-results" hidden></ul>
+      </div>
+
+      <div class="place">
+        <label for="to-input">目的地</label>
+        <div class="place-row">
+          <input id="to-input" type="search" enterkeyhint="search" autocomplete="off" placeholder="駅名・施設名・住所">
+          <button type="button" class="btn quiet" id="to-search">検索</button>
+        </div>
+        <p class="place-note" id="to-note"></p>
+        <ul class="results" id="to-results" hidden></ul>
+      </div>
+
+      <p class="hint">地図をタップして地点を選ぶこともできます。</p>
+
+      <div class="soc">
+        <label for="soc">今の残量 <span class="sub">メーターに出ている%</span></label>
+        <div class="soc-row">
+          <button type="button" class="step" id="soc-minus" aria-label="残量を1%下げる">−</button>
+          <div class="soc-value"><input id="soc" type="number" inputmode="numeric" min="1" max="100" step="1" value="80" aria-describedby="soc-unit"><span id="soc-unit">%</span></div>
+          <button type="button" class="step" id="soc-plus" aria-label="残量を1%上げる">＋</button>
+        </div>
+        <input id="soc-range" type="range" min="1" max="100" step="1" value="80" aria-label="今の残量">
+      </div>
+
+      <button type="submit" class="btn primary" id="go">到着時の残量を計算</button>
+      <div id="status" class="status" role="status" aria-live="polite" hidden>
+        <p id="status-text"></p>
+        <div class="progress" id="progress" hidden><div id="progress-fill"></div></div>
+      </div>
+    </form>
+
+    <section id="empty" class="card empty">
+      <h2>ここに計算結果が出ます</h2>
+      <p>出発地と目的地を選んで「到着時の残量を計算」を押すと、道のりの距離と標高差から、到着したときの残量を見積もります。</p>
+    </section>
+
+    <section id="result" class="card result" aria-labelledby="result-title" hidden>
+      <p class="verdict" id="verdict"><span class="verdict-icon" id="verdict-icon" aria-hidden="true"></span><span id="verdict-label"></span></p>
+      <h2 id="result-title" class="hero-label">到着時の残量</h2>
+      <p class="hero"><span id="hero-value"></span><span class="hero-unit">%</span></p>
+      <div class="meter" id="meter" role="img">
+        <div class="meter-used" id="meter-used"></div>
+        <div class="meter-fill" id="meter-fill"></div>
+        <div class="meter-reserve" id="meter-reserve"></div>
+      </div>
+      <p class="meter-legend" id="meter-legend"></p>
+      <p class="verdict-detail" id="verdict-detail"></p>
+
+      <dl class="stats" id="stats"></dl>
+
+      <div class="charts" id="charts" tabindex="0" aria-label="道のりに沿った残量と標高のグラフ。左右の矢印キーで地点を動かせます。"></div>
+
+      <details class="table-view">
+        <summary>地点ごとの数値を表で見る</summary>
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th scope="col">距離</th><th scope="col">標高</th><th scope="col">残量</th></tr></thead>
+            <tbody id="table-body"></tbody>
+          </table>
+        </div>
+      </details>
+
+      <div class="handoff">
+        <h3>道案内を始める</h3>
+        <div class="handoff-row">
+          <a class="btn outline" id="nav-apple" target="_blank" rel="noopener">Appleマップで開く</a>
+          <a class="btn outline" id="nav-google" target="_blank" rel="noopener">Googleマップで開く</a>
+        </div>
+        <p class="fine">地図アプリの案内はCarPlayに表示できます。案内が別の道を通ると、残量もこの計算から変わります。</p>
+      </div>
+      <p class="fine" id="result-notes"></p>
+    </section>
+
+    <details class="card settings" id="settings">
+      <summary>計算の条件を変える</summary>
+      <div class="settings-grid">
+        <div class="field">
+          <label for="set-temp">外の気温</label>
+          <div class="unit-input"><input id="set-temp" type="number" inputmode="decimal" min="-20" max="45" step="1"><span>℃</span></div>
+        </div>
+        <div class="field">
+          <label for="set-climate">エアコン</label>
+          <select id="set-climate"><option value="on">使う</option><option value="off">使わない</option></select>
+        </div>
+        <div class="field">
+          <label for="set-highway">高速道路での速度</label>
+          <select id="set-highway">
+            <option value="80">80 km/h</option>
+            <option value="90">90 km/h</option>
+            <option value="100">100 km/h</option>
+            <option value="110">110 km/h</option>
+            <option value="120">120 km/h</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="set-payload">乗る人と荷物の重さ</label>
+          <div class="unit-input"><input id="set-payload" type="number" inputmode="numeric" min="50" max="600" step="10"><span>kg</span></div>
+        </div>
+        <div class="field">
+          <label for="set-reserve">到着時に残したい残量</label>
+          <div class="unit-input"><input id="set-reserve" type="number" inputmode="numeric" min="0" max="50" step="1"><span>%</span></div>
+        </div>
+        <div class="field">
+          <label for="set-calibration">電費の補正</label>
+          <div class="unit-input"><input id="set-calibration" type="number" inputmode="numeric" min="-20" max="40" step="1"><span>%</span></div>
+          <p class="fine">実際の減りが計算より多ければ数字を上げ、少なければ下げます。</p>
+        </div>
+        <div class="field">
+          <label for="set-usable">使える電池容量</label>
+          <div class="unit-input"><input id="set-usable" type="number" inputmode="decimal" min="40" max="80" step="0.5"><span>kWh</span></div>
+          <p class="fine">総電力量74.7kWhのうち、実際に使えるとされる量です。</p>
+        </div>
+      </div>
+      <button type="button" class="btn quiet" id="set-reset">初期値に戻す</button>
+    </details>
+
+    <footer class="foot">
+      <p>計算は目安です。風、雨、渋滞、走り方、電池の温度で実際の減り方は変わります。余裕を持って充電してください。</p>
+      <p>検索とルート計算のために、入力した地名と出発地・目的地の位置を外部の地図サービスに送ります。</p>
+      <p>地図と標高：<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院（地理院タイル）</a>　ルート：<a href="https://project-osrm.org/" target="_blank" rel="noopener">OSRM</a>　道路と場所のデータ：<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a></p>
+    </footer>
+  </main>
+</div>
+
+<script src="lib/leaflet/leaflet.js"></script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
