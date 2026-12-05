@@ -1,8 +1,8 @@
 // 画面の組み立て。計算そのものは model.js / profile.js にある。
 import { DEFAULT_SETTINGS, simulate, elevationEffectKWh } from './model.js';
-import { describeRoute, resample, sampleSpacing, buildProfile } from './profile.js';
+import { describeRoute, resample, sampleSpacing, buildProfile, viaInsertIndex, mainRoads } from './profile.js';
 import { DemSampler, demZoom } from './dem.js';
-import { fetchRoute, searchPlaces, UserError } from './services.js';
+import { fetchRoutes, searchPlaces, UserError } from './services.js';
 import { TripCharts } from './chart.js';
 
 const L = window.L;
@@ -27,16 +27,25 @@ const store = {
   },
 };
 
+const MAX_VIAS = 5;
+
 const state = {
   places: { from: validPlace(store.get('from', null)), to: validPlace(store.get('to', null)) },
+  vias: validVias(store.get('vias', [])), // 経由地。通る順に並べる
   settings: cleanSettings({ ...DEFAULT_SETTINGS, ...store.get('settings', {}) }),
-  trip: null, // 取得済みのルートと標高。条件だけ変えたときは通信せずに計算し直す
+  // 取得済みのルート（候補を含む）と標高。条件だけ変えたときは通信せずに計算し直す
+  // { options: [{ route, described, sampling, terrain, missingShare, profile, sim }], selected, fitted }
+  trip: null,
   result: null,
   busy: null, // 進行中の計算を止めるための AbortController
 };
 
 function validPlace(p) {
   return p && Number.isFinite(p.lat) && Number.isFinite(p.lon) ? p : null;
+}
+
+function validVias(list) {
+  return Array.isArray(list) ? list.map(validPlace).filter(Boolean).slice(0, MAX_VIAS) : [];
 }
 
 function cleanSettings(s) {
@@ -75,36 +84,49 @@ map.attributionControl.setPrefix(false);
 
 const pinIcon = (kind, text) =>
   L.divIcon({ className: '', html: `<div class="pin ${kind}"><span>${text}</span></div>`, iconSize: [30, 30], iconAnchor: [4, 30] });
-const flagIcon = (text) => {
+const flagIcon = (text, extra = '') => {
   const div = document.createElement('div');
-  div.className = 'flag';
+  div.className = `flag ${extra}`.trim();
   div.textContent = text;
   return L.divIcon({ className: '', html: div.outerHTML, iconSize: null, iconAnchor: [-8, 10] });
 };
 const markers = { from: null, to: null };
+let viaMarkers = [];
 const routeLayer = L.layerGroup().addTo(map);
 const hoverDot = L.circleMarker([0, 0], { radius: 7, color: '#ffffff', weight: 2, fillColor: '#17212b', fillOpacity: 1, interactive: false });
 
-map.on('click', (e) => {
+const coordText = (lat, lon) => `北緯${lat.toFixed(4)}度 東経${lon.toFixed(4)}度`;
+const pickedPlace = (ll) => ({ lat: ll.lat, lon: ll.lng, title: '地図で選んだ地点', detail: coordText(ll.lat, ll.lng) });
+
+/** 地図の上に、選択肢のボタンを並べた吹き出しを出す。actions は [ラベル, 実行する処理, 押せないなら true]。 */
+function openPick(latlng, titleText, actions) {
   const box = document.createElement('div');
   box.className = 'pick';
   const title = document.createElement('p');
-  title.textContent = 'この地点を';
+  title.textContent = titleText;
   box.append(title);
-  for (const [role, label] of [['from', '出発地にする'], ['to', '目的地にする']]) {
+  for (const [label, run, disabled] of actions) {
     const b = document.createElement('button');
     b.type = 'button';
     b.textContent = label;
+    b.disabled = Boolean(disabled);
     b.addEventListener('click', () => {
       map.closePopup();
-      setPlace(role, { lat: e.latlng.lat, lon: e.latlng.lng, title: '地図で選んだ地点', detail: coordText(e.latlng.lat, e.latlng.lng) });
+      run();
     });
     box.append(b);
   }
-  L.popup({ closeButton: false, offset: [0, -2] }).setLatLng(e.latlng).setContent(box).openOn(map);
-});
+  L.popup({ closeButton: false, offset: [0, -2] }).setLatLng(latlng).setContent(box).openOn(map);
+}
 
-const coordText = (lat, lon) => `北緯${lat.toFixed(4)}度 東経${lon.toFixed(4)}度`;
+map.on('click', (e) => {
+  const full = state.vias.length >= MAX_VIAS;
+  openPick(e.latlng, 'この地点を', [
+    ['出発地にする', () => setPlace('from', pickedPlace(e.latlng), { recalc: true })],
+    [full ? `経由地は${MAX_VIAS}か所まで` : '経由地にする', () => addVia(pickedPlace(e.latlng), { keepView: true }), full],
+    ['目的地にする', () => setPlace('to', pickedPlace(e.latlng), { recalc: true })],
+  ]);
+});
 
 function drawMarker(role) {
   const p = state.places[role];
@@ -119,21 +141,40 @@ function drawMarker(role) {
     title: role === 'from' ? '出発地' : '目的地',
     zIndexOffset: role === 'to' ? 200 : 100,
   }).addTo(map);
-  m.on('dragend', () => {
-    const ll = m.getLatLng();
-    setPlace(role, { lat: ll.lat, lon: ll.lng, title: '地図で選んだ地点', detail: coordText(ll.lat, ll.lng) }, { keepView: true });
-  });
+  m.on('dragend', () => setPlace(role, pickedPlace(m.getLatLng()), { keepView: true, recalc: true }));
   markers[role] = m;
 }
 
+function drawViaMarkers() {
+  for (const m of viaMarkers) m.remove();
+  viaMarkers = state.vias.map((p, i) => {
+    const m = L.marker([p.lat, p.lon], {
+      icon: pinIcon('via', String(i + 1)),
+      draggable: true,
+      title: `経由地${i + 1}`,
+      zIndexOffset: 150,
+    }).addTo(map);
+    m.on('dragend', () => {
+      state.vias[i] = pickedPlace(m.getLatLng());
+      viasChanged({ keepView: true });
+    });
+    m.on('click', () => openPick(m.getLatLng(), `経由地${i + 1}`, [['この経由地を削除', () => removeVia(i)]]));
+    return m;
+  });
+}
+
 function fitPlaces() {
-  const pts = ['from', 'to'].map((r) => state.places[r]).filter(Boolean).map((p) => [p.lat, p.lon]);
-  if (pts.length === 2) map.fitBounds(pts, { padding: [36, 36] });
+  const pts = [state.places.from, ...state.vias, state.places.to].filter(Boolean).map((p) => [p.lat, p.lon]);
+  if (pts.length >= 2) map.fitBounds(pts, { padding: [36, 36] });
   else if (pts.length === 1) map.setView(pts[0], Math.max(map.getZoom(), 12));
 }
 
 // ---- 出発地・目的地 ----
-function setPlace(role, place, { keepView = false } = {}) {
+/** 計算結果が出ているか、計算の途中か。地図の上で地点を動かしたときに、続けて計算し直すかどうかの判断に使う。 */
+const hasTrip = () => Boolean(state.trip || state.busy);
+
+function setPlace(role, place, { keepView = false, recalc = false } = {}) {
+  const had = hasTrip();
   state.places[role] = place;
   store.set(role, place);
   $(`${role}-input`).value = place.title;
@@ -142,6 +183,91 @@ function setPlace(role, place, { keepView = false } = {}) {
   drawMarker(role);
   if (!keepView) fitPlaces();
   clearTrip();
+  if (recalc && had) calculate({ scroll: false, keepView });
+}
+
+// ---- 経由地 ----
+function addVia(place, { keepView = false } = {}) {
+  if (state.vias.length >= MAX_VIAS) {
+    showNote('via', `経由地は${MAX_VIAS}か所までです。`, 'error');
+    return;
+  }
+  state.vias.splice(viaInsertIndex(state.places.from, state.vias, state.places.to, place), 0, place);
+  viasChanged({ keepView });
+}
+
+function removeVia(i) {
+  state.vias.splice(i, 1);
+  viasChanged({ keepView: true });
+}
+
+/** 経由地を変えたあとの後始末。結果が出ていたら、新しい経由地で続けて計算し直す。 */
+function viasChanged({ keepView = false } = {}) {
+  const had = hasTrip();
+  store.set('vias', state.vias);
+  renderVias();
+  if (!keepView) fitPlaces();
+  clearTrip();
+  if (had && state.places.from && state.places.to) calculate({ scroll: false, keepView });
+}
+
+function renderVias() {
+  const list = $('via-list');
+  list.textContent = '';
+  state.vias.forEach((p, i) => {
+    const li = document.createElement('li');
+    const num = document.createElement('span');
+    num.className = 'via-num';
+    num.textContent = String(i + 1);
+    const text = document.createElement('span');
+    text.className = 'via-text';
+    const name = document.createElement('span');
+    name.className = 'via-name';
+    name.textContent = p.title;
+    const detail = document.createElement('span');
+    detail.className = 'via-detail';
+    detail.textContent = p.detail || '';
+    text.append(name, detail);
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'via-remove';
+    del.textContent = '×';
+    del.setAttribute('aria-label', `経由地${i + 1}（${p.title}）を削除`);
+    del.addEventListener('click', () => removeVia(i));
+    li.append(num, text, del);
+    list.append(li);
+  });
+  const any = state.vias.length > 0;
+  const full = state.vias.length >= MAX_VIAS;
+  list.hidden = !any;
+  $('via-title').hidden = !any;
+  $('via-add').hidden = full;
+  if (full) setViaForm(false);
+  drawViaMarkers();
+}
+
+function setViaForm(open) {
+  $('via-form').hidden = !open;
+  $('via-add').setAttribute('aria-expanded', String(open));
+  $('via-add').textContent = open ? '経由地の追加を閉じる' : '＋ 経由地を追加';
+  $('via-input').value = '';
+  $('via-results').hidden = true;
+  showNote('via', open ? '場所を検索するか、地図で通りたい道の上をタップして「経由地にする」を選びます。' : '');
+}
+$('via-add').addEventListener('click', () => {
+  const open = $('via-form').hidden;
+  setViaForm(open);
+  if (open) $('via-input').focus();
+});
+
+/** 検索の候補から選んだときの処理。 */
+function choosePlace(role, place) {
+  if (role === 'via') {
+    setViaForm(false);
+    addVia(place);
+  } else {
+    setPlace(role, place);
+  }
 }
 
 function showNote(role, text, kind = '') {
@@ -187,7 +313,7 @@ async function runSearch(role) {
       d.className = 'r-detail';
       d.textContent = p.detail;
       b.append(t, d);
-      b.addEventListener('click', () => setPlace(role, p));
+      b.addEventListener('click', () => choosePlace(role, p));
       li.append(b);
       list.append(li);
     }
@@ -204,7 +330,7 @@ async function runSearch(role) {
   }
 }
 
-for (const role of ['from', 'to']) {
+for (const role of ['from', 'via', 'to']) {
   const input = $(`${role}-input`);
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
@@ -213,8 +339,8 @@ for (const role of ['from', 'to']) {
     }
   });
   input.addEventListener('input', () => {
-    // 文字を打ち直したら、前に選んだ地点は取り消す
-    if (state.places[role]) {
+    // 文字を打ち直したら、前に選んだ地点は取り消す（経由地の欄は追加専用なので対象外）
+    if (role !== 'via' && state.places[role]) {
       state.places[role] = null;
       store.set(role, null);
       drawMarker(role);
@@ -320,11 +446,18 @@ const charts = new TripCharts($('charts'), (i) => {
   hoverDot.setLatLng([p.lat[i], p.lon[i]]).addTo(map);
 });
 
+// 地図の上で地点を動かして計算し直すときは、入力欄が画面の外にあることが多いので、地図の上にも状況を出す
+let statusOnMap = false;
+
 function setStatus(text, { error = false, progress = null } = {}) {
   const box = $('status');
   box.hidden = !text;
   box.className = `status${error ? ' error' : ''}`;
   $('status-text').textContent = text || '';
+  const badge = $('map-status');
+  badge.hidden = !(text && statusOnMap);
+  badge.className = `map-status${error ? ' error' : ''}`;
+  badge.textContent = text || '';
   $('progress').hidden = progress === null;
   if (progress !== null) $('progress-fill').style.width = `${Math.round(progress * 100)}%`;
 }
@@ -340,8 +473,17 @@ function clearTrip() {
   setStatus('');
 }
 
-$('trip').addEventListener('submit', async (e) => {
+$('trip').addEventListener('submit', (e) => {
   e.preventDefault();
+  calculate();
+});
+
+/**
+ * ルートと標高を取得して計算する。
+ * scroll: 終わったら結果の位置まで画面を動かす。keepView: 地図の表示範囲を今のままにする。
+ */
+async function calculate({ scroll = true, keepView = false } = {}) {
+  statusOnMap = !scroll;
   const { from, to } = state.places;
   if (!from || !to) {
     const missing = !from ? 'from' : 'to';
@@ -356,20 +498,32 @@ $('trip').addEventListener('submit', async (e) => {
   try {
     if (!state.trip) {
       setStatus('ルートを探しています…');
-      const route = await fetchRoute(from, to, { signal: busy.signal });
-      const described = describeRoute(route);
-      const sampling = resample(described.coords, sampleSpacing(route.distance));
-      setStatus('標高データを読み込んでいます…', { progress: 0 });
-      const dem = await sampler.sample(sampling.lat, sampling.lon, demZoom(route.distance), {
-        signal: busy.signal,
-        onProgress: (done, total) => setStatus('標高データを読み込んでいます…', { progress: done / total }),
-      });
-      if (busy.signal.aborted) return;
-      state.trip = { route, described, sampling, terrain: dem.elevation, missingShare: dem.missing / sampling.lat.length };
+      const routes = await fetchRoutes([from, ...state.vias, to], { signal: busy.signal });
+      const options = [];
+      for (let k = 0; k < routes.length; k++) {
+        const label =
+          routes.length > 1
+            ? `標高データを読み込んでいます（ルート${k + 1}／${routes.length}）…`
+            : '標高データを読み込んでいます…';
+        try {
+          options.push(
+            await prepareRoute(routes[k], busy.signal, (share) =>
+              setStatus(label, { progress: (k + share) / routes.length }),
+            ),
+          );
+        } catch (err) {
+          // 候補のルートの読み込みに失敗しても、1本目が出せるなら続ける
+          if (err.name === 'AbortError' || !options.length) throw err;
+        }
+        if (busy.signal.aborted) return;
+      }
+      state.trip = { options, selected: 0, fitted: keepView };
     }
     setStatus('');
     recompute();
-    $('result').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
+    if (scroll) {
+      $('result').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
+    }
   } catch (err) {
     if (err.name === 'AbortError') return;
     console.error(err);
@@ -383,25 +537,90 @@ $('trip').addEventListener('submit', async (e) => {
       $('go').disabled = false;
     }
   }
-});
+}
+
+/** ルート 1 本について、道路の種類と、道のりに沿った地表の標高を用意する。 */
+async function prepareRoute(route, signal, onProgress) {
+  const described = describeRoute(route);
+  const sampling = resample(described.coords, sampleSpacing(route.distance));
+  onProgress(0);
+  const dem = await sampler.sample(sampling.lat, sampling.lon, demZoom(route.distance), {
+    signal,
+    onProgress: (done, total) => onProgress(done / total),
+  });
+  return { route, described, sampling, terrain: dem.elevation, missingShare: dem.missing / sampling.lat.length };
+}
 
 function recompute() {
   const t = state.trip;
   if (!t) return;
-  // 道路の種類と標高の組み立ては、高速道路での速度を変えたときだけやり直す
-  if (!t.profile || t.profileKmh !== state.settings.highwayKmh) {
-    t.profile = buildProfile(t.route, t.described, t.sampling, t.terrain, state.settings.highwayKmh);
-    t.profileKmh = state.settings.highwayKmh;
+  for (const o of t.options) {
+    // 道路の種類と標高の組み立ては、高速道路での速度を変えたときだけやり直す
+    if (!o.profile || o.profileKmh !== state.settings.highwayKmh) {
+      o.profile = buildProfile(o.route, o.described, o.sampling, o.terrain, state.settings.highwayKmh);
+      o.profileKmh = state.settings.highwayKmh;
+    }
+    o.sim = simulate(o.profile, state.settings);
   }
-  const profile = t.profile;
-  const sim = simulate(profile, state.settings);
-  const elevKWh = elevationEffectKWh(profile, state.settings);
-  state.result = { profile, sim, elevKWh };
+  const option = t.options[t.selected];
+  const elevKWh = elevationEffectKWh(option.profile, state.settings);
+  state.result = { option, profile: option.profile, sim: option.sim, elevKWh };
   renderResult();
 }
 
+/** 候補のルートを切り替える。標高は読み込み済みなので、通信はしない。 */
+function selectOption(i) {
+  const t = state.trip;
+  if (!t || i === t.selected || !t.options[i]) return;
+  t.selected = i;
+  hoverDot.remove();
+  recompute();
+}
+
+function renderRoutes() {
+  const t = state.trip;
+  const box = $('route-options');
+  const many = t.options.length > 1;
+  const focused = box.contains(document.activeElement) ? Array.from(box.children).indexOf(document.activeElement) : -1;
+  $('routes-title').textContent = many ? 'ルートの候補' : 'ルート';
+  box.hidden = !many;
+  box.textContent = '';
+  const span = (cls, text) => {
+    const el = document.createElement('span');
+    el.className = cls;
+    el.textContent = text;
+    return el;
+  };
+  if (many) {
+    t.options.forEach((o, i) => {
+      const tt = o.sim.totals;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'route-option';
+      b.setAttribute('aria-pressed', String(i === t.selected));
+      b.append(
+        span('ro-name', `ルート${i + 1}`),
+        span('ro-soc', tt.emptyAtKm !== null ? '電池が足りません' : `到着 ${Math.floor(tt.arrivalSocPct)}%`),
+        span('ro-meta', `${km(tt.distanceKm)} km・${duration(o.route.duration)}`),
+      );
+      const roads = mainRoads(o.route);
+      if (roads.length) b.append(span('ro-roads', roads.join('・')));
+      b.addEventListener('click', () => selectOption(i));
+      box.append(b);
+    });
+    if (focused >= 0 && box.children[focused]) box.children[focused].focus();
+  }
+  const notes = [];
+  const roads = mainRoads(t.options[t.selected].route);
+  if (!many && roads.length) notes.push(`主な道路：${roads.join('、')}`);
+  if (state.vias.length) notes.push(`経由地${state.vias.length}か所を通るルートです。`);
+  const roadsBox = $('route-roads');
+  roadsBox.textContent = '';
+  for (const text of notes) roadsBox.append(span('route-note', text));
+}
+
 function renderResult() {
-  const { profile, sim, elevKWh } = state.result;
+  const { option, profile, sim, elevKWh } = state.result;
   const t = sim.totals;
   const s = state.settings;
   const n = profile.dist.length;
@@ -458,7 +677,7 @@ function renderResult() {
   for (let i = 1; i < n; i++) if (profile.elev[i] > profile.elev[top]) top = i;
   const stats = [
     ['道のり', `${km(t.distanceKm)} km`],
-    ['かかる時間の目安', duration(state.trip.route.duration), '信号待ちや渋滞を除く'],
+    ['かかる時間の目安', duration(option.route.duration), '信号待ちや渋滞を除く'],
     ['使う電力量', `${t.usedKWh.toFixed(1)} kWh`],
     [
       '平均の電費',
@@ -472,6 +691,7 @@ function renderResult() {
       Math.abs(elevKWh) >= 0.35 ? `残量にして約${Math.abs((elevKWh / s.usableKWh) * 100).toFixed(0)}%分の${elevKWh > 0 ? '増加' : '節約'}` : '平らな道とほぼ同じ',
     ],
   ];
+  renderRoutes();
   const dl = $('stats');
   dl.textContent = '';
   for (const [name, value, sub] of stats) {
@@ -509,14 +729,16 @@ function renderResult() {
   }
 
   // 道案内アプリへの受け渡し
+  // Apple は「Unified Maps URLs」（iOS 18.4 以降の書式）、Google は Maps URLs。どちらも経由地を渡せる
   const { from, to } = state.places;
-  const a = `${from.lat.toFixed(6)},${from.lon.toFixed(6)}`;
-  const b = `${to.lat.toFixed(6)},${to.lon.toFixed(6)}`;
-  $('nav-apple').href = `https://maps.apple.com/?saddr=${a}&daddr=${b}&dirflg=d`;
-  $('nav-google').href = `https://www.google.com/maps/dir/?api=1&origin=${a}&destination=${b}&travelmode=driving`;
+  const pt = (p) => `${p.lat.toFixed(6)},${p.lon.toFixed(6)}`;
+  const appleVias = state.vias.map((v) => `&waypoint=${pt(v)}`).join('');
+  const googleVias = state.vias.length ? `&waypoints=${state.vias.map(pt).join('%7C')}` : '';
+  $('nav-apple').href = `https://maps.apple.com/directions?source=${pt(from)}&destination=${pt(to)}${appleVias}&mode=driving`;
+  $('nav-google').href = `https://www.google.com/maps/dir/?api=1&origin=${pt(from)}&destination=${pt(to)}${googleVias}&travelmode=driving`;
 
   const notes = [];
-  if (state.trip.missingShare > 0.05) notes.push('標高データがない区間（海上や国外）は、平らな道として計算しています。');
+  if (option.missingShare > 0.05) notes.push('標高データがない区間（海上や国外）は、平らな道として計算しています。');
   if (s.tempC <= 0) notes.push('氷点下では電池そのものの性能も下がるため、実際の減りはこの計算より多くなることがあります。');
   $('result-notes').textContent = notes.join(' ');
 
@@ -526,6 +748,28 @@ function renderResult() {
 /** 地図にルートを描く。残したい残量を下回る区間と、電池切れより先の区間は色を変える。 */
 function drawRoute(profile, sim, t) {
   routeLayer.clearLayers();
+  const trip = state.trip;
+  const bounds = [];
+  // 選んでいない候補は灰色で下に描く。線か札をタップすると、そのルートに切り替わる
+  trip.options.forEach((o, i) => {
+    if (i === trip.selected) return;
+    const line = [];
+    for (let k = 0; k < o.sampling.lat.length; k++) line.push([o.sampling.lat[k], o.sampling.lon[k]]);
+    bounds.push(...line);
+    L.polyline(line, { color: '#ffffff', weight: 8, opacity: 0.9, interactive: false }).addTo(routeLayer);
+    L.polyline(line, { color: '#7d8894', weight: 4, interactive: false }).addTo(routeLayer);
+    // 細い線はタップしにくいので、見えない太い線で受ける。選択中のルートと重なる区間は外す
+    // （重なる区間のタップは、経由地を足すための地図のタップとして扱いたい）
+    const apart = apartRuns(o, trip.options[trip.selected], trip.selected);
+    for (const [a, b] of apart.runs) {
+      L.polyline(line.slice(a, b + 1), { color: '#000000', weight: 26, opacity: 0, bubblingMouseEvents: false })
+        .on('click', () => selectOption(i))
+        .addTo(routeLayer);
+    }
+    L.marker(line[apart.labelAt], { icon: flagIcon(`ルート${i + 1}`, 'tap'), keyboard: false, bubblingMouseEvents: false })
+      .on('click', () => selectOption(i))
+      .addTo(routeLayer);
+  });
   const n = profile.dist.length;
   const reserveM = t.reserveAtKm === null ? Infinity : t.reserveAtKm * 1000;
   const emptyM = t.emptyAtKm === null ? Infinity : t.emptyAtKm * 1000;
@@ -553,10 +797,51 @@ function drawRoute(profile, sim, t) {
   if (Number.isFinite(emptyM)) flagAt(emptyM, 'ここで0%');
   else if (Number.isFinite(reserveM)) flagAt(reserveM, `ここから${state.settings.reservePct}%未満`);
   // 地図の表示範囲を合わせるのは最初の1回だけ。条件を変えるたびに動かすと、拡大して見ていた場所を見失う
-  if (!state.trip.fitted) {
-    map.fitBounds(all, { padding: [28, 28] });
-    state.trip.fitted = true;
+  if (!trip.fitted) {
+    map.fitBounds(bounds.concat(all), { padding: [28, 28] });
+    trip.fitted = true;
   }
+}
+
+/**
+ * 候補のルート o のうち、選択中のルートと重なっていない区間を求める。
+ * runs は [始点, 終点] の番号の並び、labelAt は「ルート2」の札を立てる地点（いちばん長い区間の中ほど）。
+ * 選択中のルートが通るマス目（約200m角）とその周りを覚えておき、そこに入らない点を「離れている」とみなす。
+ */
+function apartRuns(o, selected, selectedIndex) {
+  o.apart = o.apart || {};
+  if (o.apart[selectedIndex]) return o.apart[selectedIndex];
+  const CELL = 0.002;
+  const cell = (v) => Math.floor(v / CELL);
+  const taken = new Set();
+  const b = selected.sampling;
+  for (let j = 0; j < b.lat.length; j++) {
+    const y = cell(b.lat[j]);
+    const x = cell(b.lon[j]);
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) taken.add(`${y + dy}:${x + dx}`);
+  }
+  const a = o.sampling;
+  const n = a.lat.length;
+  const runs = [];
+  let start = -1;
+  for (let i = 0; i <= n; i++) {
+    const away = i < n && !taken.has(`${cell(a.lat[i])}:${cell(a.lon[i])}`);
+    if (away && start < 0) start = i;
+    if (!away && start >= 0) {
+      runs.push([Math.max(0, start - 1), Math.min(n - 1, i)]);
+      start = -1;
+    }
+  }
+  let labelAt = Math.floor(n / 2);
+  let longest = 0;
+  for (const [s0, s1] of runs) {
+    if (s1 - s0 > longest) {
+      longest = s1 - s0;
+      labelAt = Math.floor((s0 + s1) / 2);
+    }
+  }
+  o.apart[selectedIndex] = { runs, labelAt };
+  return o.apart[selectedIndex];
 }
 
 // ---- 起動 ----
@@ -569,6 +854,7 @@ for (const role of ['from', 'to']) {
     drawMarker(role);
   }
 }
+renderVias();
 fitPlaces();
 // 画面の向きや幅が変わったら地図の大きさを取り直す
 window.addEventListener('resize', () => map.invalidateSize());

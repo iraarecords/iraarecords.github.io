@@ -4,6 +4,8 @@ import {
   haversine,
   resample,
   describeRoute,
+  viaInsertIndex,
+  mainRoads,
   cruiseKmh,
   stopsPerKm,
   fillGaps,
@@ -166,6 +168,67 @@ test('ルートから道路の種類と速度を取り出す', () => {
   assert.equal(d.steps[0].expressway, false);
   assert.equal(d.steps[0].junctionsPerKm, 1);
   assert.equal(d.steps[1].expressway, true);
+});
+
+// 経由地が 1 つあるルート: 一般道 3km →（経由地）→ 高速 5km。区間ごとに「到着」の印が付く
+function fakeViaRoute() {
+  const coords = [];
+  for (let i = 0; i <= 8; i++) coords.push([139 + i * 0.011, 35]);
+  const stepGeom = (a, b) => ({ coordinates: coords.slice(a, b + 1) });
+  const arrive = (i) => ({ name: '', distance: 0, maneuver: { type: 'arrive' }, geometry: { coordinates: [coords[i], coords[i]] } });
+  return {
+    distance: 8000,
+    duration: 3000 / 11.1 + 5000 / 22.2,
+    geometry: { coordinates: coords },
+    legs: [
+      {
+        summary: '国道17号, 県道1号',
+        annotation: { speed: [11.1, 11.1, 11.1] },
+        steps: [
+          { name: '国道17号', ref: '17', distance: 3000, maneuver: { type: 'depart' }, geometry: stepGeom(0, 3), intersections: [] },
+          arrive(3),
+        ],
+      },
+      {
+        summary: '関越自動車道, 国道17号',
+        annotation: { speed: [22.2, 22.2, 22.2, 22.2, 22.2] },
+        steps: [
+          { name: '関越自動車道', ref: 'E17', distance: 5000, maneuver: { type: 'depart' }, geometry: stepGeom(3, 8), intersections: [] },
+          arrive(8),
+        ],
+      },
+    ],
+  };
+}
+
+test('経由地のあるルートでも、道路の種類が区間とずれない', () => {
+  const d = describeRoute(fakeViaRoute());
+  assert.equal(d.steps.length, 2);
+  assert.deepEqual(Array.from(d.stepOf), [0, 0, 0, 1, 1, 1, 1, 1]);
+  assert.deepEqual(Array.from(d.osrmSpeed), [11.1, 11.1, 11.1, 22.2, 22.2, 22.2, 22.2, 22.2]);
+  assert.equal(d.steps[1].expressway, true);
+});
+
+test('主な道路名は重複を除いて並べる', () => {
+  assert.deepEqual(mainRoads(fakeViaRoute()), ['国道17号', '県道1号', '関越自動車道']);
+  assert.deepEqual(mainRoads({ legs: [{ summary: '' }] }), []);
+  assert.deepEqual(mainRoads({}), []);
+});
+
+test('経由地は足した順ではなく、通る順に並ぶ', () => {
+  const at = (lon) => ({ lat: 35, lon });
+  const from = at(139.0);
+  const to = at(140.0);
+  // 1つ目はどこに置いても 0 番
+  assert.equal(viaInsertIndex(from, [], to, at(139.5)), 0);
+  // 目的地寄りの経由地があるところに、出発地寄りを足すと前に入る
+  assert.equal(viaInsertIndex(from, [at(139.8)], to, at(139.2)), 0);
+  // 出発地寄りの経由地があるところに、目的地寄りを足すと後ろに入る
+  assert.equal(viaInsertIndex(from, [at(139.2)], to, at(139.8)), 1);
+  // 2つの間に入る
+  assert.equal(viaInsertIndex(from, [at(139.2), at(139.8)], to, at(139.5)), 1);
+  // 出発地か目的地が決まっていなければ、後ろに足す
+  assert.equal(viaInsertIndex(null, [at(139.8)], to, at(139.2)), 1);
 });
 
 test('電費計算に渡す区間を組み立てる', () => {

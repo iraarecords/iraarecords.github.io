@@ -21,10 +21,18 @@ async function getJson(url, signal, busyMessage) {
   return { res, data: await res.json().catch(() => null) };
 }
 
-/** 車のルートを 1 本取得する。from / to は { lat, lon }。 */
-export async function fetchRoute(from, to, { signal } = {}) {
+/** 候補として受け取るルートの数の上限。 */
+const MAX_ROUTES = 3;
+
+/**
+ * 車のルートを取得する。points は通る順に並べた { lat, lon }（出発地、経由地…、目的地）。
+ * 経由地がないときは、候補のルートも合わせて最大 3 本返す。先頭がサーバーのおすすめ。
+ */
+export async function fetchRoutes(points, { signal } = {}) {
   const pt = (p) => `${p.lon.toFixed(6)},${p.lat.toFixed(6)}`;
-  const url = `${OSRM_URL}${pt(from)};${pt(to)}?overview=full&geometries=geojson&steps=true&annotations=speed`;
+  // 候補のルートは、2 地点を結ぶときだけ返ってくる
+  const alternatives = points.length === 2 ? `&alternatives=${MAX_ROUTES - 1}` : '';
+  const url = `${OSRM_URL}${points.map(pt).join(';')}?overview=full&geometries=geojson&steps=true&annotations=speed${alternatives}`;
   const { data } = await getJson(
     url,
     signal,
@@ -32,15 +40,15 @@ export async function fetchRoute(from, to, { signal } = {}) {
   );
   if (!data || data.code !== 'Ok' || !data.routes || !data.routes.length) {
     if (data && (data.code === 'NoRoute' || data.code === 'NoSegment')) {
-      throw new UserError('この2地点を車で結ぶルートが見つかりませんでした。地点を道路の近くに置き直してください。');
+      throw new UserError('車で通れるルートが見つかりませんでした。地点を道路の近くに置き直してください。');
     }
     throw new UserError('ルートを取得できませんでした。少し待ってから、もう一度試してください。');
   }
-  const route = data.routes[0];
-  if (route.geometry.coordinates.length < 2 || route.distance < 50) {
+  const usable = (r) => r && r.geometry && r.geometry.coordinates.length >= 2 && r.distance >= 50;
+  if (!usable(data.routes[0])) {
     throw new UserError('出発地と目的地が近すぎます。別の地点を選んでください。');
   }
-  return route;
+  return data.routes.filter(usable).slice(0, MAX_ROUTES);
 }
 
 const LATLON = /^\s*(-?\d{1,2}(?:\.\d+)?)\s*[,、\s]\s*(-?\d{1,3}(?:\.\d+)?)\s*$/;
