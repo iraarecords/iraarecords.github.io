@@ -1,0 +1,15 @@
+{
+  "name": "bZ4X 残量ナビ",
+  "short_name": "残量ナビ",
+  "description": "目的地までの距離と標高差から、bZ4X の到着時の電池残量を計算します。",
+  "lang": "ja",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#eef1f4",
+  "theme_color": "#eef1f4",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}
