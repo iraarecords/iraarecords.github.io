@@ -249,6 +249,42 @@ input[type="search"]::-webkit-search-cancel-button { -webkit-appearance: none; }
 .soc-value span { font-size: 1.25rem; font-weight: 600; color: var(--ink-2); }
 input[type="range"] { width: 100%; margin: 10px 0 0; accent-color: var(--accent); }
 
+/* OBD アダプターからの読み取り（お試し） */
+.obd { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-top: 14px; }
+.tag {
+  margin-left: 8px;
+  padding: 1px 6px;
+  border: 1px solid var(--axis);
+  border-radius: 6px;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+#obd-note { margin-top: 0; min-height: 0; }
+#obd-note:empty { display: none; }
+.obd-box { align-self: stretch; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; font-size: 0.875rem; }
+.obd-box p:empty { display: none; }
+.obd-list { align-self: stretch; margin-top: 0; }
+.obd-list .r-title { font-size: 1.25rem; font-variant-numeric: tabular-nums; }
+.obd-log { align-self: stretch; font-size: 0.8125rem; color: var(--ink-2); }
+.obd-log summary { cursor: pointer; }
+.obd-log pre {
+  margin: 8px 0;
+  padding: 8px 10px;
+  max-height: 260px;
+  overflow: auto;
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--ink);
+  font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.obd-copied { margin-left: 8px; }
+
 .status { font-size: 0.9375rem; }
 .status.error { color: var(--crit); }
 .progress { height: 4px; margin-top: 8px; background: var(--grid); border-radius: 2px; overflow: hidden; }
