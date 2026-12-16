@@ -66,6 +66,15 @@
         <ul class="results" id="to-results" hidden></ul>
       </div>
 
+      <div class="place" id="avoid-box" hidden>
+        <label for="avoid">道路の選び方</label>
+        <select id="avoid">
+          <option value="">おまかせ（Googleマップのおすすめ）</option>
+          <option value="tolls">有料道路を使わない</option>
+          <option value="highways">高速道路を使わない</option>
+        </select>
+      </div>
+
       <p class="hint">地図をタップして、出発地・経由地・目的地を選ぶこともできます。</p>
 
       <div class="soc">
@@ -197,10 +206,27 @@
       <button type="button" class="btn quiet" id="set-reset">初期値に戻す</button>
     </details>
 
+    <details class="card settings" id="maps">
+      <summary>地図をGoogleマップにする<span class="tag" id="maps-tag" hidden>使用中</span></summary>
+      <p class="fine">Googleマップの APIキーを入れると、地図・場所の検索・ルートが Googleマップに切り替わります。入れなければ、今までどおり無料の地図で動きます。</p>
+      <div class="field maps-field">
+        <label for="maps-key">Googleマップの APIキー</label>
+        <input id="maps-key" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="AIza で始まる文字列を貼り付け">
+        <p class="place-note" id="maps-note" role="status"></p>
+      </div>
+      <div class="maps-actions">
+        <button type="button" class="btn quiet" id="maps-save">保存して切り替える</button>
+        <button type="button" class="btn quiet" id="maps-retry" hidden>もう一度 Googleマップで試す</button>
+        <button type="button" class="btn quiet" id="maps-clear" hidden>キーを消して、元の地図に戻す</button>
+      </div>
+      <p class="fine">キーは、この端末のこのブラウザの中だけに保存します。公開しているページのファイルには書き込みません。ほかの端末やアプリ（Bluefy など）で使うときは、そこでもう一度キーを入れてください。</p>
+    </details>
+
     <footer class="foot">
       <p>計算は目安です。風、雨、渋滞、走り方、電池の温度で実際の減り方は変わります。余裕を持って充電してください。</p>
       <p>検索とルート計算のために、入力した地名と出発地・目的地の位置を外部の地図サービスに送ります。OBDアダプターから読み取った値は、この端末の中だけで使います。</p>
-      <p>地図と標高：<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院（地理院タイル）</a>　ルート：<a href="https://project-osrm.org/" target="_blank" rel="noopener">OSRM</a>　道路と場所のデータ：<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a></p>
+      <p id="credits-free">地図と標高：<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院（地理院タイル）</a>　ルート：<a href="https://project-osrm.org/" target="_blank" rel="noopener">OSRM</a>　道路と場所のデータ：<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a></p>
+      <p id="credits-google" hidden>地図・場所の検索・ルート：Google マップ　標高：<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院（地理院タイル）</a></p>
     </footer>
   </main>
 </div>

@@ -163,7 +163,7 @@ function fakeRoute() {
 
 test('ルートから道路の種類と速度を取り出す', () => {
   const d = describeRoute(fakeRoute());
-  assert.equal(d.osrmSpeed.length, 8);
+  assert.equal(d.speed.length, 8);
   assert.deepEqual(Array.from(d.stepOf), [0, 0, 1, 1, 1, 1, 1, 1]);
   assert.equal(d.steps[0].expressway, false);
   assert.equal(d.steps[0].junctionsPerKm, 1);
@@ -205,7 +205,7 @@ test('経由地のあるルートでも、道路の種類が区間とずれな�
   const d = describeRoute(fakeViaRoute());
   assert.equal(d.steps.length, 2);
   assert.deepEqual(Array.from(d.stepOf), [0, 0, 0, 1, 1, 1, 1, 1]);
-  assert.deepEqual(Array.from(d.osrmSpeed), [11.1, 11.1, 11.1, 22.2, 22.2, 22.2, 22.2, 22.2]);
+  assert.deepEqual(Array.from(d.speed), [11.1, 11.1, 11.1, 22.2, 22.2, 22.2, 22.2, 22.2]);
   assert.equal(d.steps[1].expressway, true);
 });
 

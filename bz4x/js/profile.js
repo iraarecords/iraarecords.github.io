@@ -1,4 +1,5 @@
-// ルート（OSRM の応答）と標高データから、電費計算に渡す「区間の並び」を作る。
+// ルートと標高データから、電費計算に渡す「区間の並び」を作る。
+// ルートは OSRM の応答（describeRoute）か、Google のルート（google-route.js）から同じ形に直して受け取る。
 // ここも画面に依存しない純粋な計算だけを置く。
 
 const EARTH_R = 6371008.8;
@@ -85,7 +86,11 @@ const EXPRESSWAY_NAME = /自動車道|高速|有料道路/;
 const EXPRESSWAY_REF = /^(E|C|CA)\d+[A-Z]?$/;
 const URBAN_EXPRESSWAY = /首都高|阪神高速|名古屋高速|福岡高速|北九州高速|広島高速|都市高速/;
 
-/** OSRM のルートから、元の折れ線の区間ごとの速度と道路の種類を取り出す。 */
+/**
+ * OSRM のルートから、元の折れ線の区間ごとの速度と道路の種類を取り出す。
+ * 返り値の speed は区間ごとの速度 [m/s]。basis はその速度の意味で、
+ * 'limit' は「制限速度 × 0.8」（OSRM）、'average' は信号待ちなどを含む実際の平均（Google）。
+ */
 export function describeRoute(route) {
   const coords = route.geometry.coordinates;
   const nSeg = coords.length - 1;
@@ -126,7 +131,7 @@ export function describeRoute(route) {
   // 速度の注釈が足りないときは、ルート全体の平均で埋める
   const fallback = route.duration > 0 ? route.distance / route.duration : 11;
   for (let i = 0; i < nSeg; i++) if (!(osrmSpeed[i] > 0)) osrmSpeed[i] = i < annPos ? 0 : fallback;
-  return { coords, osrmSpeed, stepOf, steps };
+  return { coords, speed: osrmSpeed, stepOf, steps, basis: 'limit' };
 }
 
 /**
@@ -148,6 +153,26 @@ export const EXPRESSWAY_MIN_KMH = 70;
 export function stopsPerKm(isExpressway, junctionsPerKm) {
   if (isExpressway) return 0.02;
   return Math.min(1, Math.max(0.1, 0.1 + 0.12 * junctionsPerKm));
+}
+
+/**
+ * 実際に走る速度の見積もり [km/h]。元の速度が「信号待ちなどを含む平均」のとき（Google のルート）。
+ * 高速道路は平均がほぼ制限速度なので、cruiseKmh と同じ考え方で利用者が選んだ速度に寄せる。
+ * 一般道は止まっている時間のぶん平均が下がるので、走っている間の速度は平均より高く見積もる。
+ */
+export function cruiseFromAverage(avgKmh, meta, highwayKmh) {
+  if (meta.urbanExpressway) return Math.min(highwayKmh, 70);
+  if (meta.expressway) {
+    if (avgKmh >= 85) return highwayKmh; // 制限 100 以上
+    return Math.min(highwayKmh, Math.max(EXPRESSWAY_MIN_KMH, avgKmh + 10));
+  }
+  return Math.min(60, Math.max(30, avgKmh * 1.3));
+}
+
+/** 1km あたりの発進停止の回数。平均の速度が低い道ほど、止まる回数が多いとみなす。 */
+export function stopsFromAverage(isExpressway, avgKmh) {
+  if (isExpressway) return 0.02;
+  return Math.min(1, Math.max(0.1, (48 - avgKmh) / 28));
 }
 
 /** 欠けた標高（海上など）を前後の値で埋める。全部欠けていれば 0。 */
@@ -258,6 +283,7 @@ export function sampleSpacing(totalM) {
 
 /**
  * 電費計算に渡す区間の並びを作る。
+ * route は { distance [m], duration [秒] }、described は describeRoute() などの結果、
  * sampling は resample() の結果、terrain は各地点の地表の標高。
  */
 export function buildProfile(route, described, sampling, terrain, highwayKmh) {
@@ -269,22 +295,25 @@ export function buildProfile(route, described, sampling, terrain, highwayKmh) {
   const gmax = new Float64Array(n);
   const gstruct = new Float64Array(n);
   const win = new Float64Array(n + 1);
+  const average = described.basis === 'average';
   let rawDur = 0;
   for (let i = 0; i < n; i++) {
     const s = sampling.seg[i];
     const meta = described.steps[described.stepOf[s]];
-    const osrmMs = Math.max(described.osrmSpeed[s], 10 / 3.6);
-    const kmh = cruiseKmh(osrmMs * 3.6, meta, highwayKmh);
+    const sourceMs = Math.max(described.speed[s], 10 / 3.6);
+    const kmh = average
+      ? cruiseFromAverage(sourceMs * 3.6, meta, highwayKmh)
+      : cruiseKmh(sourceMs * 3.6, meta, highwayKmh);
     const isExp = kmh >= EXPRESSWAY_MIN_KMH;
     speed[i] = kmh / 3.6;
     expressway[i] = isExp ? 1 : 0;
-    stops[i] = stopsPerKm(isExp, meta.junctionsPerKm);
+    stops[i] = average ? stopsFromAverage(isExp, sourceMs * 3.6) : stopsPerKm(isExp, meta.junctionsPerKm);
     gmax[i] = isExp ? 0.07 : 0.15;
     gstruct[i] = isExp ? 0.04 : 0.08;
-    dur[i] = sampling.step / osrmMs;
+    dur[i] = sampling.step / sourceMs;
     rawDur += dur[i];
   }
-  // 区間の時間の合計を、OSRM が出した所要時間（右左折の待ちなどを含む）に合わせる
+  // 区間の時間の合計を、ルート検索が出した所要時間（右左折の待ちなどを含む）に合わせる
   const scale = route.duration > 0 && rawDur > 0 ? route.duration / rawDur : 1;
   for (let i = 0; i < n; i++) dur[i] *= scale;
   for (let i = 0; i <= n; i++) {

@@ -1,13 +1,13 @@
 // 画面の組み立て。計算そのものは model.js / profile.js にある。
 import { DEFAULT_SETTINGS, simulate, elevationEffectKWh } from './model.js';
-import { describeRoute, resample, sampleSpacing, buildProfile, viaInsertIndex, mainRoads } from './profile.js';
+import { resample, sampleSpacing, buildProfile, viaInsertIndex } from './profile.js';
 import { DemSampler, demZoom } from './dem.js';
-import { fetchRoutes, searchPlaces, UserError } from './services.js';
+import { UserError } from './services.js';
+import { bootProvider } from './provider.js';
 import { TripCharts } from './chart.js';
 import { Elm327, SOC_METHODS, ObdError, probeSoc, failureKind } from './obd.js';
 import { bluetoothAvailable, openAdapter } from './ble.js';
 
-const L = window.L;
 const $ = (id) => document.getElementById(id);
 
 // ---- 保存（この端末のブラウザの中だけ） ----
@@ -30,11 +30,15 @@ const store = {
 };
 
 const MAX_VIAS = 5;
+/** Google の検索で得た地点を覚えておく日数。Google の決まりで、位置は 30 日までしか保存できない。 */
+const GOOGLE_PLACE_DAYS = 30;
 
 const state = {
   places: { from: validPlace(store.get('from', null)), to: validPlace(store.get('to', null)) },
   vias: validVias(store.get('vias', [])), // 経由地。通る順に並べる
   settings: cleanSettings({ ...DEFAULT_SETTINGS, ...store.get('settings', {}) }),
+  // 道路の選び方（Google マップのときだけ使う）。'' はおまかせ、'tolls' は有料道路、'highways' は高速道路を使わない
+  avoid: ['tolls', 'highways'].includes(store.get('avoid', '')) ? store.get('avoid', '') : '',
   // 取得済みのルート（候補を含む）と標高。条件だけ変えたときは通信せずに計算し直す
   // { options: [{ route, described, sampling, terrain, missingShare, profile, sim }], selected, fitted }
   trip: null,
@@ -43,7 +47,9 @@ const state = {
 };
 
 function validPlace(p) {
-  return p && Number.isFinite(p.lat) && Number.isFinite(p.lon) ? p : null;
+  if (!p || !Number.isFinite(p.lat) || !Number.isFinite(p.lon)) return null;
+  if (p.source === 'google' && !(Date.now() - p.savedAt < GOOGLE_PLACE_DAYS * 86400000)) return null;
+  return p;
 }
 
 function validVias(list) {
@@ -76,99 +82,122 @@ function duration(sec) {
 const signed = (v, digits = 1) => `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(digits)}`;
 
 // ---- 地図 ----
-const map = L.map('map', { zoomControl: true }).setView([36.2, 138.3], 6);
-L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png', {
-  minZoom: 5,
-  maxZoom: 18,
-  attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院</a>',
-}).addTo(map);
-map.attributionControl.setPrefix(false);
-
-const pinIcon = (kind, text) =>
-  L.divIcon({ className: '', html: `<div class="pin ${kind}"><span>${text}</span></div>`, iconSize: [30, 30], iconAnchor: [4, 30] });
-const flagIcon = (text, extra = '') => {
-  const div = document.createElement('div');
-  div.className = `flag ${extra}`.trim();
-  div.textContent = text;
-  return L.divIcon({ className: '', html: div.outerHTML, iconSize: null, iconAnchor: [-8, 10] });
+// Google マップの API キーが保存してあれば Google マップ、なければ国土地理院の地図を使う。
+// キーが受け付けられなかったときは、その回だけ元の地図に戻して、設定の欄に理由を出す。
+const session = {
+  get(key) {
+    try {
+      return sessionStorage.getItem(`bz4x.${key}`);
+    } catch {
+      return null;
+    }
+  },
+  set(key, value) {
+    try {
+      if (value === null) sessionStorage.removeItem(`bz4x.${key}`);
+      else sessionStorage.setItem(`bz4x.${key}`, value);
+    } catch {
+      /* 覚えておけなくても動く */
+    }
+  },
 };
-const markers = { from: null, to: null };
-let viaMarkers = [];
-const routeLayer = L.layerGroup().addTo(map);
-const hoverDot = L.circleMarker([0, 0], { radius: 7, color: '#ffffff', weight: 2, fillColor: '#17212b', fillOpacity: 1, interactive: false });
+
+const GOOGLE_KEY_SHAPE = /^[A-Za-z0-9_-]{20,120}$/;
+const cleanKey = (text) => String(text || '').trim();
+
+// 「#key=…」を付けて開いたときは、そのキーを保存して、アドレスからは消す（別の端末にキーを移すときに使う）
+function importKeyFromAddress() {
+  const fromUrl = /^#key=([A-Za-z0-9_-]{20,120})$/.exec(location.hash);
+  if (!fromUrl) return false;
+  store.set('googleKey', fromUrl[1]);
+  session.set('googleRejected', null);
+  history.replaceState(null, '', location.pathname + location.search);
+  return true;
+}
+importKeyFromAddress();
+// すでに開いている画面で「#key=…」付きのアドレスに移ったときは、読み込み直して地図を作り直す
+window.addEventListener('hashchange', () => {
+  if (importKeyFromAddress()) location.reload();
+});
+
+const googleKey = cleanKey(store.get('googleKey', ''));
+const googleRejected = session.get('googleRejected') === '1';
+
+$('map-status').textContent = '地図を読み込んでいます…';
+$('map-status').hidden = false;
+const provider = await bootProvider($('map'), {
+  center: { lat: 36.2, lon: 138.3 },
+  zoom: 6,
+  googleKey: googleRejected ? '' : googleKey,
+  onGoogleRejected: () => {
+    session.set('googleRejected', '1');
+    location.reload();
+  },
+});
+$('map-status').hidden = true;
+$('map-status').textContent = '';
+const map = provider.map;
+const usingGoogle = provider.name === 'google';
+document.documentElement.dataset.maps = provider.name;
 
 const coordText = (lat, lon) => `北緯${lat.toFixed(4)}度 東経${lon.toFixed(4)}度`;
-const pickedPlace = (ll) => ({ lat: ll.lat, lon: ll.lng, title: '地図で選んだ地点', detail: coordText(ll.lat, ll.lng) });
+const pickedPlace = (pt) => ({ lat: pt.lat, lon: pt.lon, title: '地図で選んだ地点', detail: coordText(pt.lat, pt.lon) });
 
-/** 地図の上に、選択肢のボタンを並べた吹き出しを出す。actions は [ラベル, 実行する処理, 押せないなら true]。 */
-function openPick(latlng, titleText, actions) {
-  const box = document.createElement('div');
-  box.className = 'pick';
-  const title = document.createElement('p');
-  title.textContent = titleText;
-  box.append(title);
-  for (const [label, run, disabled] of actions) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.textContent = label;
-    b.disabled = Boolean(disabled);
-    b.addEventListener('click', () => {
-      map.closePopup();
-      run();
-    });
-    box.append(b);
-  }
-  L.popup({ closeButton: false, offset: [0, -2] }).setLatLng(latlng).setContent(box).openOn(map);
-}
-
-map.on('click', (e) => {
+map.onClick((pt) => {
   const full = state.vias.length >= MAX_VIAS;
-  openPick(e.latlng, 'この地点を', [
-    ['出発地にする', () => setPlace('from', pickedPlace(e.latlng), { recalc: true })],
-    [full ? `経由地は${MAX_VIAS}か所まで` : '経由地にする', () => addVia(pickedPlace(e.latlng), { keepView: true }), full],
-    ['目的地にする', () => setPlace('to', pickedPlace(e.latlng), { recalc: true })],
+  map.openPick(pt, 'この地点を', [
+    ['出発地にする', () => setPlace('from', pickedPlace(pt), { recalc: true })],
+    [full ? `経由地は${MAX_VIAS}か所まで` : '経由地にする', () => addVia(pickedPlace(pt), { keepView: true }), full],
+    ['目的地にする', () => setPlace('to', pickedPlace(pt), { recalc: true })],
   ]);
 });
 
 function drawMarker(role) {
   const p = state.places[role];
-  if (markers[role]) {
-    markers[role].remove();
-    markers[role] = null;
+  if (!p) {
+    map.removePin(role);
+    return;
   }
-  if (!p) return;
-  const m = L.marker([p.lat, p.lon], {
-    icon: pinIcon(role, role === 'from' ? '出' : '着'),
-    draggable: true,
+  map.setPin(role, {
+    lat: p.lat,
+    lon: p.lon,
+    kind: role,
+    text: role === 'from' ? '出' : '着',
     title: role === 'from' ? '出発地' : '目的地',
-    zIndexOffset: role === 'to' ? 200 : 100,
-  }).addTo(map);
-  m.on('dragend', () => setPlace(role, pickedPlace(m.getLatLng()), { keepView: true, recalc: true }));
-  markers[role] = m;
+    z: role === 'to' ? 200 : 100,
+    onDragEnd: (pt) => setPlace(role, pickedPlace(pt), { keepView: true, recalc: true }),
+  });
 }
 
+let viaPins = 0;
 function drawViaMarkers() {
-  for (const m of viaMarkers) m.remove();
-  viaMarkers = state.vias.map((p, i) => {
-    const m = L.marker([p.lat, p.lon], {
-      icon: pinIcon('via', String(i + 1)),
-      draggable: true,
+  for (let i = 0; i < viaPins; i++) map.removePin(`via${i}`);
+  viaPins = state.vias.length;
+  state.vias.forEach((p, i) => {
+    map.setPin(`via${i}`, {
+      lat: p.lat,
+      lon: p.lon,
+      kind: 'via',
+      text: String(i + 1),
       title: `経由地${i + 1}`,
-      zIndexOffset: 150,
-    }).addTo(map);
-    m.on('dragend', () => {
-      state.vias[i] = pickedPlace(m.getLatLng());
-      viasChanged({ keepView: true });
+      z: 150,
+      onDragEnd: (pt) => {
+        state.vias[i] = pickedPlace(pt);
+        viasChanged({ keepView: true });
+      },
+      onClick: (pt) => map.openPick(pt, `経由地${i + 1}`, [['この経由地を削除', () => removeVia(i)]]),
     });
-    m.on('click', () => openPick(m.getLatLng(), `経由地${i + 1}`, [['この経由地を削除', () => removeVia(i)]]));
-    return m;
   });
 }
 
 function fitPlaces() {
-  const pts = [state.places.from, ...state.vias, state.places.to].filter(Boolean).map((p) => [p.lat, p.lon]);
-  if (pts.length >= 2) map.fitBounds(pts, { padding: [36, 36] });
-  else if (pts.length === 1) map.setView(pts[0], Math.max(map.getZoom(), 12));
+  const pts = [state.places.from, ...state.vias, state.places.to].filter(Boolean);
+  if (pts.length >= 2) {
+    map.fit(
+      pts.map((p) => [p.lat, p.lon]),
+      36,
+    );
+  } else if (pts.length === 1) map.focus(pts[0], 12);
 }
 
 // ---- 出発地・目的地 ----
@@ -292,7 +321,7 @@ async function runSearch(role) {
   showNote(role, '探しています…');
   list.hidden = true;
   try {
-    const { places: found, poiUnavailable } = await searchPlaces(q, { signal: searchAbort.signal });
+    const { places: found, poiUnavailable } = await provider.searchPlaces(q, { signal: searchAbort.signal });
     list.textContent = '';
     if (!found.length) {
       showNote(
@@ -595,15 +624,82 @@ $('set-reset').addEventListener('click', () => {
   recompute();
 });
 
+// ---- 道路の選び方（Google マップのときだけ） ----
+$('avoid-box').hidden = !usingGoogle;
+$('avoid').value = state.avoid;
+$('avoid').addEventListener('change', (e) => {
+  const had = hasTrip();
+  state.avoid = ['tolls', 'highways'].includes(e.target.value) ? e.target.value : '';
+  store.set('avoid', state.avoid);
+  clearTrip();
+  if (had && state.places.from && state.places.to) calculate({ scroll: false });
+});
+
+// ---- Google マップの APIキー ----
+// キーはこの端末のブラウザの中だけに保存する。保存や削除のあとは、ページを読み込み直して地図を作り直す。
+{
+  const tail = googleKey ? `（キーの末尾 ${googleKey.slice(-4)}）` : '';
+  const note = (text, kind = '') => {
+    $('maps-note').textContent = text;
+    $('maps-note').className = `place-note ${kind}`.trim();
+  };
+  $('maps-tag').hidden = !usingGoogle;
+  $('maps-clear').hidden = !googleKey;
+  $('credits-free').hidden = usingGoogle;
+  $('credits-google').hidden = !usingGoogle;
+  if (usingGoogle) {
+    note(`Googleマップで表示しています${tail}。`, 'set');
+  } else if (googleKey && googleRejected) {
+    note(
+      `保存してあるキー${tail}では Googleマップを表示できなかったので、元の地図に戻しています。キーを最後まで正しく貼り付けたか、キーの設定の「ウェブサイト」に ${location.origin} が入っているか、「Maps JavaScript API」が使えるようになっているか、お支払い情報の登録が済んでいるかを確かめてください。`,
+      'error',
+    );
+    $('maps-retry').hidden = false;
+    $('maps').open = true;
+  } else if (googleKey && provider.problem) {
+    note(
+      `Googleマップを読み込めなかったので、今回は元の地図で表示しています${tail}。電波の状態を確かめて、もう一度試してください。`,
+      'error',
+    );
+    $('maps-retry').hidden = false;
+  }
+
+  const restart = () => {
+    session.set('googleRejected', null);
+    location.reload();
+  };
+  $('maps-save').addEventListener('click', () => {
+    const key = cleanKey($('maps-key').value);
+    if (!GOOGLE_KEY_SHAPE.test(key)) {
+      note('キーの形が正しくないようです。AIza で始まる文字列を、前後に空白や改行を入れずに貼り付けてください。', 'error');
+      $('maps-key').focus();
+      return;
+    }
+    store.set('googleKey', key);
+    if (cleanKey(store.get('googleKey', '')) !== key) {
+      note('このブラウザではキーを保存できませんでした。プライベートブラウズを使っているときは、通常の画面で開いてください。', 'error');
+      return;
+    }
+    restart();
+  });
+  $('maps-key').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      $('maps-save').click();
+    }
+  });
+  $('maps-retry').addEventListener('click', restart);
+  $('maps-clear').addEventListener('click', () => {
+    store.set('googleKey', '');
+    restart();
+  });
+}
+
 // ---- 計算 ----
 const sampler = new DemSampler();
 const charts = new TripCharts($('charts'), (i) => {
   const p = state.result && state.result.profile;
-  if (i === null || !p) {
-    hoverDot.remove();
-    return;
-  }
-  hoverDot.setLatLng([p.lat[i], p.lon[i]]).addTo(map);
+  map.setHover(i === null || !p ? null : { lat: p.lat[i], lon: p.lon[i] });
 });
 
 // 地図の上で地点を動かして計算し直すときは、入力欄が画面の外にあることが多いので、地図の上にも状況を出す
@@ -626,8 +722,7 @@ function clearTrip() {
   if (state.busy) state.busy.abort();
   state.trip = null;
   state.result = null;
-  routeLayer.clearLayers();
-  hoverDot.remove();
+  map.clearRoute();
   $('result').hidden = true;
   $('empty').hidden = false;
   setStatus('');
@@ -658,7 +753,7 @@ async function calculate({ scroll = true, keepView = false } = {}) {
   try {
     if (!state.trip) {
       setStatus('ルートを探しています…');
-      const routes = await fetchRoutes([from, ...state.vias, to], { signal: busy.signal });
+      const routes = await provider.fetchRoutes([from, ...state.vias, to], { signal: busy.signal, avoid: state.avoid });
       const options = [];
       for (let k = 0; k < routes.length; k++) {
         const label =
@@ -701,7 +796,7 @@ async function calculate({ scroll = true, keepView = false } = {}) {
 
 /** ルート 1 本について、道路の種類と、道のりに沿った地表の標高を用意する。 */
 async function prepareRoute(route, signal, onProgress) {
-  const described = describeRoute(route);
+  const { described } = route;
   const sampling = resample(described.coords, sampleSpacing(route.distance));
   onProgress(0);
   const dem = await sampler.sample(sampling.lat, sampling.lon, demZoom(route.distance), {
@@ -733,7 +828,7 @@ function selectOption(i) {
   const t = state.trip;
   if (!t || i === t.selected || !t.options[i]) return;
   t.selected = i;
-  hoverDot.remove();
+  map.setHover(null);
   recompute();
 }
 
@@ -763,15 +858,14 @@ function renderRoutes() {
         span('ro-soc', tt.emptyAtKm !== null ? '電池が足りません' : `到着 ${Math.floor(tt.arrivalSocPct)}%`),
         span('ro-meta', `${km(tt.distanceKm)} km・${duration(o.route.duration)}`),
       );
-      const roads = mainRoads(o.route);
-      if (roads.length) b.append(span('ro-roads', roads.join('・')));
+      if (o.route.roads.length) b.append(span('ro-roads', o.route.roads.join('・')));
       b.addEventListener('click', () => selectOption(i));
       box.append(b);
     });
     if (focused >= 0 && box.children[focused]) box.children[focused].focus();
   }
   const notes = [];
-  const roads = mainRoads(t.options[t.selected].route);
+  const { roads } = t.options[t.selected].route;
   if (!many && roads.length) notes.push(`主な道路：${roads.join('、')}`);
   if (state.vias.length) notes.push(`経由地${state.vias.length}か所を通るルートです。`);
   const roadsBox = $('route-roads');
@@ -837,7 +931,7 @@ function renderResult() {
   for (let i = 1; i < n; i++) if (profile.elev[i] > profile.elev[top]) top = i;
   const stats = [
     ['道のり', `${km(t.distanceKm)} km`],
-    ['かかる時間の目安', duration(option.route.duration), '信号待ちや渋滞を除く'],
+    ['かかる時間の目安', duration(option.route.duration), usingGoogle ? '今の道路の混み具合を含む' : '信号待ちや渋滞を除く'],
     ['使う電力量', `${t.usedKWh.toFixed(1)} kWh`],
     [
       '平均の電費',
@@ -907,7 +1001,7 @@ function renderResult() {
 
 /** 地図にルートを描く。残したい残量を下回る区間と、電池切れより先の区間は色を変える。 */
 function drawRoute(profile, sim, t) {
-  routeLayer.clearLayers();
+  map.clearRoute();
   const trip = state.trip;
   const bounds = [];
   // 選んでいない候補は灰色で下に描く。線か札をタップすると、そのルートに切り替わる
@@ -916,19 +1010,14 @@ function drawRoute(profile, sim, t) {
     const line = [];
     for (let k = 0; k < o.sampling.lat.length; k++) line.push([o.sampling.lat[k], o.sampling.lon[k]]);
     bounds.push(...line);
-    L.polyline(line, { color: '#ffffff', weight: 8, opacity: 0.9, interactive: false }).addTo(routeLayer);
-    L.polyline(line, { color: '#7d8894', weight: 4, interactive: false }).addTo(routeLayer);
+    map.addLine(line, { color: '#ffffff', weight: 8, opacity: 0.9 });
+    map.addLine(line, { color: '#7d8894', weight: 4 });
     // 細い線はタップしにくいので、見えない太い線で受ける。選択中のルートと重なる区間は外す
     // （重なる区間のタップは、経由地を足すための地図のタップとして扱いたい）
     const apart = apartRuns(o, trip.options[trip.selected], trip.selected);
-    for (const [a, b] of apart.runs) {
-      L.polyline(line.slice(a, b + 1), { color: '#000000', weight: 26, opacity: 0, bubblingMouseEvents: false })
-        .on('click', () => selectOption(i))
-        .addTo(routeLayer);
-    }
-    L.marker(line[apart.labelAt], { icon: flagIcon(`ルート${i + 1}`, 'tap'), keyboard: false, bubblingMouseEvents: false })
-      .on('click', () => selectOption(i))
-      .addTo(routeLayer);
+    for (const [a, b] of apart.runs) map.addHitLine(line.slice(a, b + 1), () => selectOption(i));
+    const [lat, lon] = line[apart.labelAt];
+    map.addFlag({ lat, lon }, `ルート${i + 1}`, { onClick: () => selectOption(i) });
   });
   const n = profile.dist.length;
   const reserveM = t.reserveAtKm === null ? Infinity : t.reserveAtKm * 1000;
@@ -943,22 +1032,20 @@ function drawRoute(profile, sim, t) {
   }
   const all = [];
   for (let i = 0; i < n; i++) all.push([profile.lat[i], profile.lon[i]]);
-  L.polyline(all, { color: '#ffffff', weight: 9, opacity: 0.9, interactive: false }).addTo(routeLayer);
-  if (parts.ok.length > 1) L.polyline(parts.ok, { color: '#257de0', weight: 5, interactive: false }).addTo(routeLayer);
-  if (parts.low.length > 1) L.polyline(parts.low, { color: '#e89a00', weight: 5, interactive: false }).addTo(routeLayer);
-  if (parts.out.length > 1) {
-    L.polyline(parts.out, { color: '#dc3c3d', weight: 5, dashArray: '2 9', interactive: false }).addTo(routeLayer);
-  }
+  map.addLine(all, { color: '#ffffff', weight: 9, opacity: 0.9 });
+  if (parts.ok.length > 1) map.addLine(parts.ok, { color: '#257de0', weight: 5 });
+  if (parts.low.length > 1) map.addLine(parts.low, { color: '#e89a00', weight: 5 });
+  if (parts.out.length > 1) map.addLine(parts.out, { color: '#dc3c3d', weight: 5, dotted: true });
   const flagAt = (m, text) => {
     let i = 0;
     while (i < n - 1 && profile.dist[i] < m) i++;
-    L.marker([profile.lat[i], profile.lon[i]], { icon: flagIcon(text), interactive: false, keyboard: false }).addTo(routeLayer);
+    map.addFlag({ lat: profile.lat[i], lon: profile.lon[i] }, text);
   };
   if (Number.isFinite(emptyM)) flagAt(emptyM, 'ここで0%');
   else if (Number.isFinite(reserveM)) flagAt(reserveM, `ここから${state.settings.reservePct}%未満`);
   // 地図の表示範囲を合わせるのは最初の1回だけ。条件を変えるたびに動かすと、拡大して見ていた場所を見失う
   if (!trip.fitted) {
-    map.fitBounds(bounds.concat(all), { padding: [28, 28] });
+    map.fit(bounds.concat(all), 28);
     trip.fitted = true;
   }
 }
@@ -1017,4 +1104,4 @@ for (const role of ['from', 'to']) {
 renderVias();
 fitPlaces();
 // 画面の向きや幅が変わったら地図の大きさを取り直す
-window.addEventListener('resize', () => map.invalidateSize());
+window.addEventListener('resize', () => map.resize());

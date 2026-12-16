@@ -117,7 +117,7 @@ a { color: var(--accent); }
 #trip { display: flex; flex-direction: column; gap: 14px; }
 label { display: block; font-size: 0.875rem; font-weight: 600; margin-bottom: 6px; }
 label .sub { font-weight: 400; color: var(--ink-2); margin-left: 6px; }
-input[type="search"], input[type="number"], select {
+input[type="search"], input[type="number"], input[type="text"], select {
   width: 100%;
   min-width: 0;
   height: 44px;
@@ -476,6 +476,21 @@ th { font-weight: 600; color: var(--ink-2); font-size: 0.8125rem; }
   font: 600 14px/1 var(--font);
   cursor: pointer;
 }
+
+/* Google マップの上に置く部品。位置合わせは内側の部品を translate でずらして行う */
+.gm-anchor { display: block; }
+.hover-dot {
+  width: 14px;
+  height: 14px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  background: #17212b;
+  border: 2px solid #ffffff;
+}
+
+/* ---- Google マップの APIキー ---- */
+.maps-field { margin-top: 14px; }
+.maps-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
 
 @media (prefers-reduced-motion: reduce) {
   #progress-fill { transition: none; }

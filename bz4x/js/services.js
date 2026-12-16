@@ -1,4 +1,6 @@
-// 外部の地図サービスとのやりとり（ルート検索・場所の検索）。
+// 外部の地図サービスとのやりとり（ルート検索・場所の検索）。Google マップを使わないときの版。
+// Google マップ版は google-services.js にあり、同じ形の結果を返す。
+import { describeRoute, mainRoads } from './profile.js';
 
 const OSRM_URL = 'https://router.project-osrm.org/route/v1/driving/';
 const NOMINATIM_URL = 'https://nominatim.openstreetmap.org/search';
@@ -7,7 +9,7 @@ const GSI_SEARCH_URL = 'https://msearch.gsi.go.jp/address-search/AddressSearch';
 /** 利用者にそのまま見せられる文面を持つエラー。 */
 export class UserError extends Error {}
 
-const OFFLINE = '通信できませんでした。電波の状態を確かめて、もう一度試してください。';
+export const OFFLINE = '通信できませんでした。電波の状態を確かめて、もう一度試してください。';
 
 async function getJson(url, signal, busyMessage) {
   let res;
@@ -27,6 +29,7 @@ const MAX_ROUTES = 3;
 /**
  * 車のルートを取得する。points は通る順に並べた { lat, lon }（出発地、経由地…、目的地）。
  * 経由地がないときは、候補のルートも合わせて最大 3 本返す。先頭がサーバーのおすすめ。
+ * 返り値は { distance [m], duration [秒], roads: 主な道路名, described: 区間ごとの速度と道路の種類 } の並び。
  */
 export async function fetchRoutes(points, { signal } = {}) {
   const pt = (p) => `${p.lon.toFixed(6)},${p.lat.toFixed(6)}`;
@@ -48,10 +51,23 @@ export async function fetchRoutes(points, { signal } = {}) {
   if (!usable(data.routes[0])) {
     throw new UserError('出発地と目的地が近すぎます。別の地点を選んでください。');
   }
-  return data.routes.filter(usable).slice(0, MAX_ROUTES);
+  return data.routes
+    .filter(usable)
+    .slice(0, MAX_ROUTES)
+    .map((r) => ({ distance: r.distance, duration: r.duration, roads: mainRoads(r), described: describeRoute(r) }));
 }
 
 const LATLON = /^\s*(-?\d{1,2}(?:\.\d+)?)\s*[,、\s]\s*(-?\d{1,3}(?:\.\d+)?)\s*$/;
+
+/** 「35.68, 139.76」のように緯度と経度を直接入れたときは、その地点を返す。そうでなければ null。 */
+export function typedCoordinates(q) {
+  const m = LATLON.exec(q);
+  if (!m) return null;
+  const lat = Number(m[1]);
+  const lon = Number(m[2]);
+  if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+  return { title: `緯度 ${lat.toFixed(5)}・経度 ${lon.toFixed(5)}`, detail: '入力した座標', lat, lon };
+}
 const LOOKS_LIKE_ADDRESS = /[都道府県].*[市区町村郡]|[市区町村].*\d|丁目|番地/;
 
 /**
@@ -62,17 +78,8 @@ const LOOKS_LIKE_ADDRESS = /[都道府県].*[市区町村郡]|[市区町村].*\d
 export async function searchPlaces(query, { signal } = {}) {
   const q = query.trim();
   if (!q) return { places: [], poiUnavailable: false };
-  const m = LATLON.exec(q);
-  if (m) {
-    const lat = Number(m[1]);
-    const lon = Number(m[2]);
-    if (Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
-      return {
-        places: [{ title: `緯度 ${lat.toFixed(5)}・経度 ${lon.toFixed(5)}`, detail: '入力した座標', lat, lon }],
-        poiUnavailable: false,
-      };
-    }
-  }
+  const typed = typedCoordinates(q);
+  if (typed) return { places: [typed], poiUnavailable: false };
 
   const [poi, address] = await Promise.allSettled([searchNominatim(q, signal), searchGsi(q, signal)]);
   for (const r of [poi, address]) {
