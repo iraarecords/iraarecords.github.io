@@ -4,6 +4,8 @@ import { describeRoute, resample, sampleSpacing, buildProfile, viaInsertIndex, m
 import { DemSampler, demZoom } from './dem.js';
 import { fetchRoutes, searchPlaces, UserError } from './services.js';
 import { TripCharts } from './chart.js';
+import { Elm327, SOC_METHODS, ObdError, probeSoc, failureKind } from './obd.js';
+import { bluetoothAvailable, openAdapter } from './ble.js';
 
 const L = window.L;
 const $ = (id) => document.getElementById(id);
@@ -393,6 +395,164 @@ $('soc').addEventListener('input', (e) => {
   if (e.target.value !== '') setSoc(e.target.value, { fromInput: true });
 });
 $('soc').addEventListener('blur', () => setSoc(state.settings.startSocPct));
+
+// ---- OBD アダプターから残量を読む（お試し） ----
+// 最初の 1 回は読み取り方の候補をすべて試し、メーターと同じ値を返すものを選んでもらう。
+// 選んだ読み取り方はこの端末に覚えておき、次からはそれだけを読む。
+const obd = {
+  busy: false,
+  methodId: store.get('obdMethod', null),
+  log: [],
+};
+
+const OBD_FAILURES = {
+  'car-off':
+    'アダプターにはつながりましたが、車と通信できませんでした。車の電源を入れて（READY が点いた状態）、もう一度試してください。',
+  'no-answer':
+    'アダプターと車にはつながりましたが、残量の値は返ってきませんでした。下の「通信の記録」が、原因を調べる手がかりになります。',
+  adapter:
+    'このアダプターは、残量を読むのに必要な命令に対応していないようです。下の「通信の記録」が、原因を調べる手がかりになります。',
+};
+
+function obdLog(line) {
+  obd.log.push(line);
+  $('obd-log').textContent = obd.log.join('\n');
+}
+
+const clock = () => new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' });
+const onePlace = (v) => (Math.round(v * 10) / 10).toFixed(1);
+
+/** 読み取った値を「今の残量」に入れる。 */
+function applyObdSoc(result) {
+  const pct = Math.round(result.valuePct);
+  setSoc(pct);
+  const odd = pct < 1 || pct > 100 ? '読み取った値が 1〜100% の外だったので、範囲内に直しています。' : '';
+  showNote('obd', `OBDから${state.settings.startSocPct}%を読み取りました（${clock()}）。${odd}`, 'set');
+  $('obd-lead').textContent = '';
+  $('obd-list').hidden = true;
+  $('obd-retest').hidden = false;
+  $('obd-panel').hidden = false;
+}
+
+/** 候補を試した結果を並べて、メーターと同じ値を選んでもらう。 */
+function showObdChoices(results) {
+  const answered = results.filter((r) => r.ok);
+  const list = $('obd-list');
+  list.textContent = '';
+  $('obd-panel').hidden = false;
+  $('obd-retest').hidden = true;
+  if (!answered.length) {
+    list.hidden = true;
+    $('obd-lead').textContent = OBD_FAILURES[failureKind(results)];
+    $('obd-log-box').open = true;
+    showNote('obd', '残量を読み取れませんでした。', 'error');
+    return;
+  }
+  $('obd-lead').textContent =
+    '車から返ってきた値です。メーターの%と同じもの（なければいちばん近いもの）を選んでください。次からは、選んだ方法だけで読み取ります。';
+  for (const r of answered) {
+    const li = document.createElement('li');
+    const b = document.createElement('button');
+    b.type = 'button';
+    const t = document.createElement('span');
+    t.className = 'r-title';
+    t.textContent = `${Math.round(r.valuePct)}%`;
+    const d = document.createElement('span');
+    d.className = 'r-detail';
+    d.textContent = `${r.method.label}・元の値 ${onePlace(r.valuePct)}`;
+    b.append(t, d);
+    b.addEventListener('click', () => {
+      obd.methodId = r.method.id;
+      store.set('obdMethod', obd.methodId);
+      applyObdSoc(r);
+    });
+    li.append(b);
+    list.append(li);
+  }
+  list.hidden = false;
+  showNote('obd', `${answered.length}つの値が返ってきました。下から選んでください。`);
+}
+
+async function readFromObd({ test = false } = {}) {
+  if (obd.busy) return;
+  if (!bluetoothAvailable()) {
+    $('obd-help').hidden = false;
+    return;
+  }
+  obd.busy = true;
+  $('obd-read').disabled = true;
+  $('obd-retest').disabled = true;
+  $('obd-panel').hidden = true;
+  $('obd-copied').textContent = '';
+  obd.log = [];
+  obdLog(`bZ4X 残量ナビ OBDの記録 ${new Date().toLocaleString('ja-JP')}`);
+  let transport = null;
+  let elm = null;
+  try {
+    showNote('obd', '一覧からアダプターを選んでください…');
+    transport = await openAdapter({ log: obdLog });
+    showNote('obd', 'アダプターを準備しています…');
+    elm = new Elm327(transport, { log: obdLog });
+    await elm.init();
+    const saved = test ? null : SOC_METHODS.find((m) => m.id === obd.methodId);
+    if (saved) {
+      showNote('obd', '車から残量を読み取っています…');
+      const result = await elm.readSoc(saved);
+      if (result.ok) {
+        applyObdSoc(result);
+        return;
+      }
+      obdLog('前に選んだ読み取り方では値が返らなかったので、すべての読み取り方を試します。');
+    }
+    const results = await probeSoc(elm, SOC_METHODS, (i, n) => showNote('obd', `車に問い合わせています（${i + 1}／${n}）…`));
+    for (const r of results) {
+      obdLog(`［${r.method.id}］${r.ok ? `${onePlace(r.valuePct)}%` : `読めず（${r.reason}）`}`);
+    }
+    showObdChoices(results);
+  } catch (err) {
+    if (err instanceof ObdError && err.cancelled) {
+      showNote('obd', '');
+    } else {
+      if (!(err instanceof ObdError)) {
+        console.error(err);
+        obdLog(`エラー: ${err && err.message ? err.message : err}`);
+      }
+      showNote(
+        'obd',
+        err instanceof ObdError ? err.message : 'アダプターと通信できませんでした。アダプターを挿し直して、もう一度試してください。',
+        'error',
+      );
+      $('obd-lead').textContent = '';
+      $('obd-list').hidden = true;
+      $('obd-panel').hidden = obd.log.length < 2;
+    }
+  } finally {
+    if (elm) await elm.restore();
+    if (transport) await transport.close();
+    obd.busy = false;
+    $('obd-read').disabled = false;
+    $('obd-retest').disabled = false;
+  }
+}
+$('obd-read').addEventListener('click', () => readFromObd());
+$('obd-retest').addEventListener('click', () => readFromObd({ test: true }));
+
+$('obd-copy').addEventListener('click', async () => {
+  const text = obd.log.join('\n');
+  let done = false;
+  try {
+    await navigator.clipboard.writeText(text);
+    done = true;
+  } catch {
+    // クリップボードを直接使えないブラウザでは、記録の文字を選んだ状態にして、手でコピーできるようにする
+    const range = document.createRange();
+    range.selectNodeContents($('obd-log'));
+    const selection = getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+  $('obd-copied').textContent = done ? 'コピーしました' : '記録を選んだ状態にしました。長押しでコピーできます';
+});
 
 // ---- 計算の条件 ----
 const settingFields = {

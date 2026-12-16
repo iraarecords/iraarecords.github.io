@@ -76,6 +76,26 @@
           <button type="button" class="step" id="soc-plus" aria-label="残量を1%上げる">＋</button>
         </div>
         <input id="soc-range" type="range" min="1" max="100" step="1" value="80" aria-label="今の残量">
+
+        <div class="obd">
+          <button type="button" class="btn quiet" id="obd-read">OBDアダプターから読み取る<span class="tag">お試し</span></button>
+          <p class="place-note" id="obd-note" role="status"></p>
+          <div class="obd-box" id="obd-help" hidden>
+            <p>このブラウザは、Webページから Bluetooth の機器につなぐ機能に対応していません。iPhone では、無料のブラウザアプリ「Bluefy」でこのページを開くと使えます。Android とパソコンでは Chrome で使えます。</p>
+            <a class="btn quiet" href="https://apps.apple.com/jp/app/bluefy/id1492822055" target="_blank" rel="noopener">App Store で Bluefy を開く</a>
+          </div>
+          <div class="obd-box" id="obd-panel" hidden>
+            <p id="obd-lead"></p>
+            <ul class="results obd-list" id="obd-list" hidden></ul>
+            <button type="button" class="btn quiet" id="obd-retest" hidden>読み取り方を選び直す</button>
+            <details class="obd-log" id="obd-log-box">
+              <summary>通信の記録を見る</summary>
+              <pre id="obd-log" tabindex="0" aria-label="通信の記録"></pre>
+              <button type="button" class="btn quiet" id="obd-copy">記録をコピー</button>
+              <span class="obd-copied" id="obd-copied" role="status"></span>
+            </details>
+          </div>
+        </div>
       </div>
 
       <button type="submit" class="btn primary" id="go">到着時の残量を計算</button>
@@ -179,7 +199,7 @@
 
     <footer class="foot">
       <p>計算は目安です。風、雨、渋滞、走り方、電池の温度で実際の減り方は変わります。余裕を持って充電してください。</p>
-      <p>検索とルート計算のために、入力した地名と出発地・目的地の位置を外部の地図サービスに送ります。</p>
+      <p>検索とルート計算のために、入力した地名と出発地・目的地の位置を外部の地図サービスに送ります。OBDアダプターから読み取った値は、この端末の中だけで使います。</p>
       <p>地図と標高：<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院（地理院タイル）</a>　ルート：<a href="https://project-osrm.org/" target="_blank" rel="noopener">OSRM</a>　道路と場所のデータ：<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a></p>
     </footer>
   </main>
